@@ -1,0 +1,22 @@
+# Data - large, local, and not part of the repo
+*.csv
+*.parquet
+data/
+*.db
+*.sqlite
+
+# Logs - generated locally on each run (see logger.py)
+logs/
+*.log
+!thelookpy.log
+!thelookpy_sql.log
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+.env
+
+# Jupyter
+.ipynb_checkpoints/
