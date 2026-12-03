@@ -1,0 +1,465 @@
+================================================================================
+TheLook E-commerce - SQL Analysis Log
+Project: thelookpy
+Log file: thelookpy_sql.log
+Generated: 2026-11-16
+Sources (both files were read, not guessed):
+  1) thelookpy.ipynb
+     - 174 cells, 134,367 bytes
+     - md5: da16cb8eb8851c0236fb6801031c9f75
+     - Python/pandas EDA, cleaning, and upload to SQL Server.
+       Full run log: thelookpy.log
+  2) TheLookSQLQuery.sql
+     - 350 lines, 11,321 bytes
+     - md5: d228f82474429c28b5d72afcb267b41c
+     - SQL Server script, in this repo as sql/TheLookSQLQuery.sql
+     - Database: TheLook, server: AHMED (local, Trusted_Connection=yes)
+     - Starts with: USE TheLook
+================================================================================
+
+SCOPE - READ THIS FIRST
+--------------------------------------------------------------------------------
+This log records what is IN the two source files. It does NOT invent
+query results.
+
+- The notebook (thelookpy.log, sections 1-10) has saved outputs:
+  shapes, nulls, duplicates, date ranges, orphan checks, and SQL
+  row counts on upload. Those numbers are reused here, with source.
+- The SQL file is a script: CREATE VIEW statements and SELECT
+  queries. It contains NO execution result outputs, and Muse has
+  no access to Ahmed's SQL Server, so no monthly totals (beyond
+  the 3 sample months Ahmed reported in chat, section 5),
+  growth rates, top-product names, RFM segment counts, cohort
+  numbers, return rates, or delivery averages are claimed here.
+- Row counts in section 4 are EXPECTED counts, calculated from
+  the notebook's order_items.status counts. They are labelled
+  "expected" because the views were not executed in this session.
+  Run the COUNT(*) queries in section 4 in SSMS to confirm them.
+
+[INFO] 1. REVENUE CLASSIFICATION (Ahmed's rules, from chat)
+--------------------------------------------------------------------------------
+Status      Classification      Reason
+----------  ------------------  ------------------------------------------------
+Complete    Confirmed revenue   Product delivered
+Shipped     Confirmed revenue   Product shipped, cost incurred
+Processing  Potential revenue   May still be cancelled
+Cancelled   Excluded            Cancelled before shipping, no cost
+Returned    Returned (Net)      Revenue realised, then returned;
+                                calculated separately as Net
+
+Rule used everywhere in the SQL file:
+  Revenue = SUM(order_items.sale_price)
+  Do NOT multiply orders.num_of_item by sale_price.
+  num_of_item is only a validation count: in the notebook,
+  orders.num_of_item vs GROUPBY(order_id).size() = 0 mismatches.
+  Each order_items row is one item, with its own sale_price.
+
+Status counts (notebook, order_items):
+  Shipped 54,440 | Complete 45,609 | Processing 36,388 |
+  Cancelled 27,090 | Returned 18,232 | Total 181,759
+
+Status counts (notebook, orders, for reference - different level):
+  Shipped 37,577 | Complete 31,354 | Processing 25,156 |
+  Cancelled 18,609 | Returned 12,530 | Total 125,226
+
+[INFO] 2. WHAT THE SQL FILE CONTAINS
+--------------------------------------------------------------------------------
+Total: 350 lines, 12 CREATE VIEW statements, about 64 SELECTs.
+Order in the file:
+  1. Row counts for all 7 tables (SELECT COUNT(*))
+  2. Top 10 users (Complete / Shipped orders)
+  3. Monthly revenue - 2 versions (see section 5)
+  4. Order status share (% of orders)
+  5. Four base views: confirmed / potential / returns / cancelled
+  6. Totals across the four views (SUM sale_price, COUNT(*))
+  7. Confirmed-revenue growth rate view
+  8. Top product category per month view
+  9. RFM view + RFM segment view
+ 10. Cohort retention view
+ 11. Return rate view
+ 12. Average delivery days view
+ 13. Events funnel: distinct event_type, null-user checks,
+     funnel by event_type, and vw_user_event_activity
+
+[INFO] 3. BASE VIEWS (the four views everything else is built on)
+--------------------------------------------------------------------------------
+All four join the same way:
+  orders o JOIN order_items oi ON o.order_id = oi.order_id
+Date used for the month / recency / cohort: o.created_at,
+aliased as order_date in the views.
+Never used: order_items.item_created_at (renamed from created_at).
+It is unreliable: 35,872 rows have created_at > shipped_at
+(notebook section 7). orders.created_at has 0 such rows.
+
+vw_confirmed_revenue
+  WHERE oi.status IN ('Complete', 'Shipped')
+  Columns: order_id, product_id, user_id, status, order_date,
+           shipped_at, delivered_at, num_of_item, sale_price
+
+vw_potential_revenue
+  WHERE oi.status = 'processing'  (lowercase in the file;
+  works under SQL Server's default case-insensitive collation)
+  Columns: order_id, product_id, user_id, status, order_date,
+           num_of_item, sale_price
+  Note: no shipped_at / delivered_at columns here - Processing
+  orders have not shipped (notebook section 7: shipped 0).
+
+vw_returns
+  WHERE oi.status = 'Returned'
+  Columns: order_id, product_id, user_id, status, order_date,
+           shipped_at, delivered_at, returned_at,
+           num_of_item, sale_price
+
+vw_cancelled
+  WHERE oi.status = 'cancelled'  (lowercase in the file;
+  works under default case-insensitive collation)
+  Columns: order_id, product_id, user_id, status, order_date
+  Note: no shipped / delivered / returned columns - Cancelled
+  orders have none (notebook section 7: shipped 0, delivered 0).
+
+[INFO] 4. EXPECTED ROW COUNTS FOR THE FOUR VIEWS (verify in SSMS)
+--------------------------------------------------------------------------------
+Calculated from the notebook's order_items.status counts
+(section 1). These are order_items rows, not orders.
+
+View                    Expected rows   Source
+----------------------  -------------   --------------------------------------
+vw_confirmed_revenue    100,049         54,440 Shipped + 45,609 Complete
+vw_potential_revenue     36,388         Processing
+vw_returns               18,232         Returned
+vw_cancelled             27,090         Cancelled
+----------------------  -------------   --------------------------------------
+Total                   181,759         = order_items total, matches upload
+
+Verify with, for example:
+  SELECT COUNT(*) FROM vw_confirmed_revenue;
+  SELECT COUNT(*) FROM vw_potential_revenue;
+  SELECT COUNT(*) FROM vw_returns;
+  SELECT COUNT(*) FROM vw_cancelled;
+The file also has a summary query for this:
+  SELECT (SELECT COUNT(*) FROM vw_confirmed_revenue) AS confirmed_rows,
+         (SELECT COUNT(*) FROM vw_potential_revenue) AS potential_rows,
+         (SELECT COUNT(*) FROM vw_returns) AS returned_rows,
+         (SELECT COUNT(*) FROM vw_cancelled) AS cancelled_rows;
+And a money summary query:
+  SELECT (SELECT SUM(sale_price) FROM vw_confirmed_revenue)
+             AS confirmed_revenue,
+         (SELECT SUM(sale_price) FROM vw_potential_revenue)
+             AS potential_revenue,
+         (SELECT SUM(sale_price) FROM vw_returns)
+             AS returned_sale_price,
+         (SELECT COUNT(*) FROM vw_returns) AS returned_orders,
+         (SELECT COUNT(*) FROM vw_cancelled) AS cancelled_orders;
+No totals are written here, because the file has no outputs
+for these queries. Run them and record the numbers.
+
+[INFO] 5. MONTHLY REVENUE
+--------------------------------------------------------------------------------
+Two versions are in the SQL file, both on orders + order_items
+directly (not on the view), both WHERE oi.status IN
+('Complete', 'Shipped'), both SUM(oi.sale_price).
+
+Version A - month as a date (first of the month):
+  DATEFROMPARTS(YEAR(o.created_at), MONTH(o.created_at), 1)
+      AS month_start
+  GROUP BY the same DATEFROMPARTS expression
+  ORDER BY month_start
+  This is the version Ahmed ran first. Sample output he
+  reported in chat (2026-11-13):
+    2019-01-01  1091.08
+    2019-02-01  2935.43
+    2019-03-01  2484.68
+  Ahmed then asked for the label as MM-YYYY instead, e.g.
+  01-2019, not 2019-01-01.
+
+Version B - month as a label:
+  FORMAT(o.created_at, 'MMMM-yyyy') AS month_label
+  GROUP BY YEAR(o.created_at), MONTH(o.created_at),
+           FORMAT(o.created_at, 'MMMM-yyyy')
+  ORDER BY YEAR(o.created_at), MONTH(o.created_at)
+  This gives e.g. January-2019. It groups by the same
+  FORMAT expression it selects, so it does not by itself
+  trigger Msg 8120.
+
+Msg 8120 history (chat, 2026-11-13 / 2026-11-14):
+  Ahmed built vw_confirmed_revenue, then ran a monthly
+  query over it with FORMAT(cr.order_date, 'MMMM-YYYY')
+  in the SELECT and FORMAT(cr.order_date, 'MMMM-yyyy')
+  in the GROUP BY. SQL Server reported:
+    Msg 8120, Level 16, State 1
+    Column 'vw_confirmed_revenue.order_date' is invalid
+    in the select list because it is not contained in
+    either an aggregate function or the GROUP BY clause.
+  Two causes in that query: (1) the format strings did
+  not match exactly ('YYYY' vs 'yyyy'), and (2) a missing
+  space had joined words ("Monthly_Revenuefrom",
+  "crGROUP BY") in the pasted text.
+  Fix now in sql/01_monthly_revenue.sql (kept, verified
+  2026-11-14): group ONLY by YEAR and MONTH, and take
+  the label from MIN(order_date), which is an aggregate
+  and is therefore allowed in the SELECT list:
+    FORMAT(MIN(cr.order_date), 'MM-yyyy') AS Month_label
+  That file uses 'MM-yyyy' (01-2019), Ahmed's stated
+  preference. The growth-rate view in section 6 uses
+  the same MIN() pattern.
+
+[INFO] 6. GROWTH RATE AND TOP PRODUCT (views on vw_confirmed_revenue)
+--------------------------------------------------------------------------------
+vw_conf_revenue_growth_rate
+  CTE MonthlyRevenue: per month, Month_label from
+    FORMAT(MIN(cr.order_date), 'MMMM-yyyy'),
+    Month_start = DATEFROMPARTS(YEAR, MONTH, 1),
+    Monthly_Revenue = SUM(sale_price).
+    GROUP BY YEAR(order_date), MONTH(order_date) only.
+    This is the Msg 8120-safe pattern from section 5.
+  CTE RateMonthlyRevenue: LAG(Monthly_Revenue, 1)
+    OVER (ORDER BY Month_start) AS Past_Revenue.
+  Final: Growth_Rate =
+    (Monthly_Revenue - Past_Revenue) / NULLIF(Past_Revenue, 0) * 100,
+    rounded to 2 decimals, CAST AS decimal(10,2).
+  First month has no Past_Revenue, so its growth is NULL.
+  No growth numbers are recorded here - the file has no outputs.
+
+vw_confirmedTopProductRevenue
+  Joins vw_confirmed_revenue to products on
+    products.id = cr.product_id
+    (products.id was NOT renamed in SQL; only name/brand were.)
+  Per month and per products.category:
+    Total_Revenue = SUM(sale_price),
+    Month_start = DATEFROMPARTS(YEAR, MONTH, 1).
+  Then RANK() OVER (PARTITION BY Month_start
+    ORDER BY Total_Revenue DESC) AS Category_Rank,
+  and the outer query keeps Category_Rank = 1 only.
+  So this view returns one row per month: the top category
+  that month. No category names are recorded here - the
+  file has no outputs.
+
+[INFO] 7. TOP 10 USERS AND ORDER STATUS SHARE
+--------------------------------------------------------------------------------
+Top 10 users:
+  SELECT TOP 10 u.user_id,
+    CONCAT(u.first_name, ' ', u.last_name) AS fullName,
+    COUNT(o.order_id) AS numOfOrders,
+    SUM(o.num_of_item) AS numOfItems
+  FROM users u JOIN orders o ON u.user_id = o.user_id
+  WHERE o.status = 'Complete' OR o.status = 'shipped'
+  GROUP BY u.user_id, u.first_name, u.last_name
+  ORDER BY numOfOrders DESC, numOfItems DESC
+  Notes: users.id is users.user_id in SQL (renamed on upload).
+  The WHERE uses orders.status, not order_items.status;
+  the notebook found 0 mismatches between the two, so
+  the two filters are equivalent on this data.
+  'shipped' is lowercase in the file; it works under
+  default case-insensitive collation, like 'processing'
+  and 'cancelled' elsewhere in the file.
+
+Order status share:
+  SELECT o.status, COUNT(o.order_id) AS numOfOrders,
+    CAST(COUNT(o.order_id) * 100
+      / SUM(COUNT(o.order_id)) OVER() AS decimal(5,2))
+      AS percentageOfOrder
+  FROM orders GROUP BY o.status ORDER BY numOfOrders
+  Known limitation, flagged not hidden: COUNT(*) * 100
+  / SUM(COUNT(*)) is integer division in SQL Server
+  before the CAST, so the percentage is truncated to a
+  whole number (e.g. 30.00, not 30.04). To keep decimals,
+  use * 100.0 instead of * 100. No percentages are
+  recorded here - the file has no outputs.
+  For reference, orders.status counts from the notebook:
+    Shipped 37,577 | Complete 31,354 | Processing 25,156 |
+    Cancelled 18,609 | Returned 12,530 | Total 125,226
+
+[INFO] 8. RFM AND RFM SEGMENTS
+--------------------------------------------------------------------------------
+Reference date: MAX(order_date) in vw_confirmed_revenue.
+order_date is orders.created_at, whose maximum in the
+notebook is 2024-01-17 19:46:14. So Recency is measured
+in days up to 2024-01-17.
+
+vw_RFM (CTEs, all on vw_confirmed_revenue only,
+i.e. confirmed revenue only):
+  user_last_order:  MAX(order_date) AS last_order
+                    per user_id
+  diff_order_date:  Recency =
+                    DATEDIFF(day, last_order,
+                      (SELECT MAX(order_date)
+                       FROM vw_confirmed_revenue))
+  user_orders:      Frequency =
+                    COUNT(DISTINCT order_id) per user_id
+  user_paid:        Monetary =
+                    SUM(sale_price) per user_id
+  rfm_scored:       NTILE(5) scores:
+                    R_Score: NTILE(5) OVER
+                      (ORDER BY Recency DESC, user_id)
+                      - largest Recency (least recent)
+                      gets 1, smallest Recency (most
+                      recent) gets 5.
+                    F_Score: NTILE(5) OVER
+                      (ORDER BY Frequency ASC, user_id)
+                    M_Score: NTILE(5) OVER
+                      (ORDER BY Monetary ASC, user_id)
+  The file also has: SELECT * FROM vw_RFM WHERE Recency = 0
+  (customers whose last confirmed order was on the
+  reference date, 2024-01-17).
+
+RFM_Segment (view, on vw_RFM):
+  CASE
+    WHEN R_Score >= 4 AND F_Score >= 4 AND M_Score >= 4
+      THEN 'Champion'
+    WHEN R_Score >= 4 AND F_Score <= 2 AND M_Score <= 2
+      THEN 'New Customer'
+    WHEN R_Score <= 2 AND F_Score >= 4 AND M_Score >= 4
+      THEN 'At Risk'
+    WHEN R_Score <= 2 AND F_Score <= 2 AND M_Score <= 2
+      THEN 'Lost'
+    ELSE 'Other'
+  END AS RFM_Segment
+  Note: the CASE is evaluated top to bottom, so a customer
+  matching an earlier rule does not reach a later one.
+  No segment counts are recorded here - the file has no outputs.
+
+[INFO] 9. COHORT RETENTION
+--------------------------------------------------------------------------------
+vw_Cohort_Retention
+  FirstOrder: per user_id, MIN(order_date) AS first_order,
+    Cohort_Month = DATEFROMPARTS(YEAR(MIN(order_date)),
+                                 MONTH(MIN(order_date)), 1)
+  OrderCohort: each confirmed order joined to its user's
+    FirstOrder; Cohort_Index =
+    DATEDIFF(month, first_order, order_date)
+    (0 = the cohort month itself, 1 = one month later, ...)
+  Final: per Cohort_Month and Cohort_Index,
+    COUNT(DISTINCT user_id) AS num_customers.
+  No cohort numbers are recorded here - the file has no outputs.
+
+[INFO] 10. RETURN RATE AND AVERAGE DELIVERY DAYS
+--------------------------------------------------------------------------------
+vw_ReturnRate
+  ShippedItems: per Order_Month
+    (DATEFROMPARTS(YEAR(order_date), MONTH(order_date), 1)),
+    COUNT(*) AS Shipped_Items, from vw_confirmed_revenue.
+    Note the name: this is confirmed items (Complete +
+    Shipped), not Shipped-status items only.
+  ReturnedItems: per Order_Month, COUNT(*) AS
+    Returned_Items, from vw_returns.
+  Final: FULL JOIN on Order_Month, COALESCE for the month,
+    ISNULL(..., 0) for missing months, and
+    Return_Rate = Returned_Items * 100.0
+      / NULLIF(Shipped_Items + Returned_Items, 0),
+      CAST AS decimal(5,2).
+    So the denominator is confirmed + returned items
+    that month. The * 100.0 (not * 100) keeps decimals.
+  No return rates are recorded here - the file has no outputs.
+  For reference, total returned items = 18,232,
+  total confirmed items = 100,049 (section 4).
+
+vw_Average_delivery_days
+  Delivered: vw_confirmed_revenue WHERE delivered_at IS NOT NULL.
+  daysToDeliver: per order_id and Order_Month,
+    Delivery_Days = CAST(DATEDIFF(DAY, shipped_at,
+      delivered_at) AS decimal(10,2)).
+  Final: per Order_Month, AVG(Delivery_Days) AS Avg_Delivery_Days.
+  Important: only orders with delivered_at not null are
+  included. In the notebook, Complete orders have
+  delivered_at (45,609), Shipped orders have delivered_at
+  NULL (54,440), so this average is over Complete orders
+  only. The delivery clock starts at shipped_at, not at
+  order_date. No averages are recorded here - the file
+  has no outputs.
+
+[INFO] 11. EVENTS FUNNEL
+--------------------------------------------------------------------------------
+This section is the one place where the SQL file corrects
+an earlier assumption. The notebook never computed
+event_type values, so the funnel must NOT be assumed
+to be view / add_to_cart / purchase.
+
+Step 1 in the file (mandatory first step):
+  SELECT DISTINCT event_type, COUNT(*) AS num_events
+  FROM events GROUP BY event_type ORDER BY num_events DESC
+
+Step 2 - null users:
+  Per event_type: COUNT(*) AS total_events,
+  COUNT(user_id) AS events_with_user,
+  COUNT(DISTINCT user_id) AS distinct_users.
+  Context from the notebook: events.user_id has
+  1,125,671 missing values out of 2,431,963 rows, so
+  the funnel must be counted by session_id / event,
+  not by user_id alone.
+
+Step 3 - users reaching each stage (user_id IS NOT NULL):
+  COUNT(DISTINCT CASE WHEN event_type = 'product'
+    THEN user_id END) AS has_product,
+  COUNT(DISTINCT CASE WHEN event_type = 'department'
+    THEN user_id END) AS has_department,
+  COUNT(DISTINCT CASE WHEN event_type = 'cart'
+    THEN user_id END) AS has_cart,
+  COUNT(DISTINCT CASE WHEN event_type = 'purchase'
+    THEN user_id END) AS has_purchase,
+  COUNT(DISTINCT CASE WHEN event_type IN
+    ('product','department','cart','purchase')
+    THEN user_id END) AS has_any
+  So the real event_type values in this dataset are:
+    product, department, cart, purchase
+  Not view, not add_to_cart. The file uses the real values.
+
+Step 4 - final funnel (user_id IS NOT NULL):
+  Per event_type: COUNT(*) AS total_events,
+  COUNT(DISTINCT user_id) AS distinct_known_users,
+  avg_events_per_user =
+    CAST(COUNT(*) * 1.0
+      / NULLIF(COUNT(DISTINCT user_id), 0)
+      AS decimal(10,2))
+  The same query is also saved as a view:
+    vw_user_event_activity
+  No funnel numbers are recorded here - the file has no outputs.
+
+[INFO] 12. HOW TO RUN (in order)
+--------------------------------------------------------------------------------
+1. USE TheLook
+2. Run the 7 row-count queries (section 2.1 in the file)
+   and confirm they match the notebook upload counts.
+3. Run the 4 base views (section 3), then the COUNT(*)
+   and SUM(sale_price) checks in section 4.
+4. Run monthly revenue (sql/01_monthly_revenue.sql -
+   the Msg 8120-fixed version, MM-yyyy label),
+   then vw_conf_revenue_growth_rate and
+   vw_confirmedTopProductRevenue.
+5. Run Top 10 users and order status share.
+   Fix the * 100 to * 100.0 in the status query first
+   if you want decimal percentages (section 7).
+6. Run vw_RFM, then RFM_Segment.
+7. Run vw_Cohort_Retention, vw_ReturnRate,
+   vw_Average_delivery_days.
+8. Run the funnel steps in order: distinct event_type
+   first, then null-user checks, then the funnel.
+9. Record the outputs. This log deliberately leaves
+   the result numbers blank until they are run in SSMS;
+   do not copy numbers from here that were never run.
+
+[INFO] 13. GITHUB NOTES
+--------------------------------------------------------------------------------
+- Files in this repo for this work:
+    thelookpy.ipynb
+    thelookpy.log            (Python/pandas run)
+    thelookpy_sql.log        (this file - SQL analysis)
+    logger.py
+    README.md
+    .gitignore
+    sql/01_monthly_revenue.sql
+    sql/TheLookSQLQuery.sql
+- The CSV files are NOT in this repo (events alone is
+  560.5 MB in memory). The SQL Server name 'AHMED' is
+  local. No password is in either source file; the
+  connection uses Trusted_Connection=yes.
+- The SQL file's status literals use mixed case
+  ('Complete' / 'shipped' / 'processing' / 'cancelled').
+  They rely on SQL Server's default case-insensitive
+  collation. If the database collation is changed to
+  case-sensitive, standardise them to the exact values
+  in the data: 'Complete', 'Shipped', 'Processing',
+  'Cancelled', 'Returned'.
+
+================================================================================
+END OF LOG - thelookpy_sql.log
+================================================================================
