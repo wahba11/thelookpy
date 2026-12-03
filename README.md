@@ -8,6 +8,20 @@ pipeline: data cleaning in Python, modeling and analysis in SQL Server, and a Po
 > of this project is in the method — data cleaning, modeling decisions, SQL logic, and dashboard
 > design — not in the business conclusions themselves.
 
+## Dashboard
+
+### Overview
+![Overview dashboard](images/overview.png)
+
+### Customers (RFM)
+![Customers RFM dashboard](images/customers-rfm.png)
+
+### Retention (Cohort)
+![Retention cohort dashboard](images/retention-cohort.png)
+
+### Operations
+![Operations dashboard](images/operations.png)
+
 ## Pipeline
 
 ```
@@ -120,6 +134,7 @@ notebooks/thelookpy.ipynb    (Python cleaning notebook)
 sql/TheLookSQLQuery.sql      (SQL Server views and exploration queries)
 sql/01_monthly_revenue.sql   (monthly confirmed revenue)
 pbix/TheLook.pbix            (Power BI file, 4 pages)
+images/                      (dashboard screenshots: Overview, Customers/RFM, Retention, Operations)
 data_quality_log.md          (full decision log — Python, SQL, and modeling)
 thelookpy.log                (verified notebook run log)
 thelookpy_sql.log            (SQL analysis log)
